@@ -9,31 +9,6 @@ export const Route = createFileRoute("/about")({ loader: fetchInfo, component: A
 
 const GITHUB = "https://github.com/BioHazard786"
 
-type App = { name: string; blurb: string; live?: string; repo: string; here?: boolean }
-
-const APPS: App[] = [
-  {
-    name: "Warpstash",
-    blurb: "Temporary file hosting with expiry, burn-after-reading and optional passwords.",
-    live: "https://stash.warplabs.info",
-    repo: `${GITHUB}/warpstash`,
-    here: true,
-  },
-  {
-    name: "WarpDrop",
-    blurb:
-      "Privacy-first, self-hostable file sharing from device to device. Like AirDrop, without the cloud.",
-    live: "https://drop.warplabs.info",
-    repo: `${GITHUB}/warpdrop`,
-  },
-  {
-    name: "WarpVault",
-    blurb:
-      "Zero-knowledge secret sharing: encrypted in your browser, so the server never sees the plaintext.",
-    repo: `${GITHUB}/warpvault`,
-  },
-]
-
 const link = "inline-flex items-center gap-1 underline underline-offset-4 hover:text-foreground"
 
 function About() {
@@ -44,49 +19,26 @@ function About() {
         <AsciiLogo />
         <div className="flex flex-col gap-2">
           <h1 className="font-serif text-2xl tracking-tight text-balance sm:text-3xl">
-            Small tools that do one thing well.
+            Share a file with a link.
           </h1>
           <p className="text-base leading-relaxed text-pretty text-muted-foreground">
-            Warp is a family of open-source, self-hostable utilities. Use the hosted versions, or
-            run your own with a single container.
+            Temporary file hosting with expiry, burn-after-reading and optional passwords.
           </p>
         </div>
       </section>
 
       <Section title="The Warp family">
-        <ul className="flex flex-col gap-3">
-          {APPS.map((app) => (
-            <li
-              key={app.name}
-              className="flex flex-col gap-2 rounded-2xl border bg-card p-4 text-card-foreground"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-heading text-sm font-medium">{app.name}</h2>
-                {app.here && (
-                  <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-                    you are here
-                  </span>
-                )}
-                {!app.live && (
-                  <span className="rounded-md border border-dashed px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-                    coming soon
-                  </span>
-                )}
-              </div>
-              <p className="text-sm leading-relaxed text-muted-foreground">{app.blurb}</p>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-muted-foreground">
-                {app.live && (
-                  <a href={app.live} target="_blank" rel="noreferrer" className={link}>
-                    {app.live.replace("https://", "")} <IconExternalLink className="size-3.5" />
-                  </a>
-                )}
-                <a href={app.repo} target="_blank" rel="noreferrer" className={link}>
-                  <IconBrandGithub className="size-3.5" /> source
-                </a>
-              </div>
-            </li>
-          ))}
-        </ul>
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          Warpstash is part of Warp, a family of small open-source tools. See them all at{" "}
+          <a href="https://warplabs.info" target="_blank" rel="noreferrer" className={link}>
+            warplabs.info <IconExternalLink className="size-3.5" />
+          </a>
+          , or read the{" "}
+          <a href={`${GITHUB}/warpstash`} target="_blank" rel="noreferrer" className={link}>
+            <IconBrandGithub className="size-3.5" /> Warpstash source
+          </a>
+          .
+        </p>
       </Section>
 
       <Section title="The developer">
