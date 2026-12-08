@@ -2,12 +2,6 @@ services:
   warpstash:
     # WARPSTASH_VERSION picks the image tag (default latest), e.g. WARPSTASH_VERSION=v2.0.0
     image: ghcr.io/biohazard786/warpstash:${WARPSTASH_VERSION:-latest}
-    # `docker compose up -d --build` builds from source instead of pulling; the version shown in the app is then "dev"
-    # unless WARPSTASH_VERSION is set.
-    build:
-      context: .
-      args:
-        WARPSTASH_VERSION: ${WARPSTASH_VERSION:-dev}
     container_name: warpstash
     restart: unless-stopped
     ports:
