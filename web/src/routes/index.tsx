@@ -1,6 +1,7 @@
 import { AsciiLogo } from "@/components/ascii-logo"
 import { CliBox } from "@/components/cli-box"
 import { Dropzone } from "@/components/dropzone"
+import { PasswordInput } from "@/components/password-input"
 import { Section } from "@/components/section"
 import { UploadList } from "@/components/upload-list"
 import { Button } from "@/components/ui/button"
@@ -10,7 +11,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { fetchInfo } from "@/lib/api"
 import { expiryError, formatDuration } from "@/lib/expiry"
 import { useUpload } from "@/store/upload"
-import { IconCloudUpload, IconFlame, IconLock } from "@tabler/icons-react"
+import { IconCloudUpload, IconFileZip, IconFlame, IconLock } from "@tabler/icons-react"
 import { createFileRoute } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 
@@ -21,7 +22,7 @@ const TOKEN_KEY = "warpstash_token"
 const cli = (o: string) => ({
   curl: {
     cmd: `curl -F file=@document.pdf ${o}/`,
-    hint: "Returns a direct link. Add -F time=5d (or 90m, 2w), -F burn=true or -F password=… to control it.",
+    hint: "Returns a direct link. Add -F time=5d (or 90m, 2w), -F burn=true, -F downloads=3 or -F password=… to control it.",
   },
   wget: {
     cmd: `wget --post-file=document.pdf --header='X-Filename: document.pdf' ${o}/ -qO -`,
@@ -31,7 +32,7 @@ const cli = (o: string) => ({
 
 function UploadPage() {
   const info = Route.useLoaderData()
-  const { items, add, remove, clear, uploadAll, retry } = useUpload()
+  const { items, add, bundle, remove, clear, uploadAll, retry } = useUpload()
   const expiries = info.allowed_expiries
   const [preset, setPreset] = useState(
     expiries.includes(info.default_expiry) ? info.default_expiry : (expiries[0] ?? "custom"),
@@ -43,21 +44,42 @@ function UploadPage() {
   const expiryErr = isCustom ? expiryError(customExpiry, info.max_expiry_seconds) : ""
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? "")
 
+  const [downloads, setDownloads] = useState("")
+  const [zipping, setZipping] = useState(false)
+  // the Burn preset already means one download
+  const limit = preset === "burn" ? "" : downloads.trim()
+  const downloadsErr = limit !== "" && !(/^[1-9]\d*$/.test(limit) && Number(limit) <= 1000)
+  const opts = { expiry, token, password, downloads: limit }
+
   const maxFiles = info.max_files || Infinity
+  const limits = {
+    maxFiles,
+    maxBytes: info.max_file_size_mb * 1024 * 1024,
+    maxHuman: info.max_file_size_human,
+  }
   const onFiles = (files: File[]) => {
-    const err = add(files, {
-      maxFiles,
-      maxBytes: info.max_file_size_mb * 1024 * 1024,
-      maxHuman: info.max_file_size_human,
-    })
+    const err = add(files, limits)
     if (err) toast.add({ type: "error", title: "Some files weren't added", description: err })
   }
+  const onBundle = async () => {
+    setZipping(true)
+    const err = await bundle(limits).catch((e: Error) => e.message)
+    setZipping(false)
+    if (err) toast.add({ type: "error", title: "Couldn't zip the files", description: err })
+  }
 
-  // Paste a screenshot (or copied files) anywhere on the page to queue it.
+  // Paste a screenshot, copied files or plain text anywhere on the page to queue it.
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const files = [...(e.clipboardData?.files ?? [])]
-      if (!files.length) return // plain text, e.g. into the token field
+      if (!files.length) {
+        // text pasted into a field (password, token…) stays in the field, and an open sheet or popover hides the queue
+        const skip = "input:not([type=file]), textarea, [contenteditable], [role=dialog]"
+        if (e.target instanceof Element && e.target.closest(skip)) return
+        const text = e.clipboardData?.getData("text/plain") ?? ""
+        if (!text.trim()) return
+        files.push(new File([text], "paste.txt", { type: "text/plain" }))
+      }
       e.preventDefault()
       onFiles(files)
     }
@@ -119,10 +141,11 @@ function UploadPage() {
       >
         <Dropzone
           onFiles={onFiles}
+          maxBytes={limits.maxBytes}
           hints={[
             Number.isFinite(maxFiles) ? `up to ${maxFiles} files` : "many at once",
             `${info.max_file_size_human} each`,
-            "or paste",
+            "or paste files or text",
           ]}
         />
 
@@ -145,11 +168,9 @@ function UploadPage() {
               </p>
             </div>
           )}
-          <div className="relative flex-1">
-            <IconLock className="pointer-events-none absolute top-2 left-2.5 size-4 text-muted-foreground" />
-            <Input
-              type="password"
-              className="pl-8"
+          <div className="flex-1">
+            <PasswordInput
+              icon={<IconLock />}
               placeholder="Password (optional)"
               aria-label="Download password"
               autoComplete="new-password"
@@ -158,11 +179,23 @@ function UploadPage() {
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
+          {preset !== "burn" && (
+            <div className="flex flex-col gap-1 sm:w-44">
+              <Input
+                inputMode="numeric"
+                placeholder="Max downloads"
+                aria-label="Maximum downloads"
+                aria-invalid={downloadsErr}
+                value={downloads}
+                onChange={(e) => setDownloads(e.target.value)}
+              />
+              {downloadsErr && <p className="text-xs text-muted-foreground">From 1 to 1000.</p>}
+            </div>
+          )}
         </div>
 
         {info.auth_required && (
-          <Input
-            type="password"
+          <PasswordInput
             placeholder="Upload token (this server requires one)"
             aria-label="Upload token"
             value={token}
@@ -175,24 +208,33 @@ function UploadPage() {
 
         {items.length > 0 && (
           <>
-            <UploadList
-              items={items}
-              onRemove={remove}
-              onRetry={(id) => void retry(id, { expiry, token, password })}
-            />
+            <UploadList items={items} onRemove={remove} onRetry={(id) => void retry(id, opts)} />
             <div className="flex items-center justify-between gap-2">
               <Button variant="outline" size="sm" onClick={clear}>
                 {allDone ? "Clear completed" : "Remove all"}
               </Button>
               {!allDone && (
-                <Button
-                  size="sm"
-                  disabled={busy || pending === 0 || !!expiryErr}
-                  onClick={() => void uploadAll({ expiry, token, password })}
-                >
-                  <IconCloudUpload data-icon="inline-start" />
-                  {busy ? "Uploading…" : pending > 1 ? `Upload ${pending} files` : "Upload"}
-                </Button>
+                <div className="flex gap-2">
+                  {pending > 1 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || zipping}
+                      onClick={() => void onBundle()}
+                    >
+                      <IconFileZip data-icon="inline-start" />
+                      {zipping ? "Zipping…" : "Zip into one link"}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={busy || zipping || pending === 0 || !!expiryErr || downloadsErr}
+                    onClick={() => void uploadAll(opts)}
+                  >
+                    <IconCloudUpload data-icon="inline-start" />
+                    {busy ? "Uploading…" : pending > 1 ? `Upload ${pending} files` : "Upload"}
+                  </Button>
+                </div>
               )}
             </div>
           </>

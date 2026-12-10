@@ -116,12 +116,36 @@ func (h *ServeHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 		"password":   file.PasswordHash != "",
 		"expires_at": file.ExpiresAt,
 	}
+	if file.IsBurnOnRead {
+		meta["downloads_left"] = file.MaxDownloads - file.DownloadCount
+	}
 	// A locked file's name and size are as private as its content: they come back from HandleVerify instead.
 	if file.PasswordHash == "" {
 		meta["name"] = file.OriginalName
 		meta["size"] = file.SizeBytes
 	}
 	_ = json.NewEncoder(w).Encode(meta)
+}
+
+// HandleStats serves POST /api/files/stats: download counts for the files whose delete tokens the caller holds.
+func (h *ServeHandler) HandleStats(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Tokens []string `json:"tokens"`
+	}
+	// 50 is the size of the web UI's history.
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil || len(body.Tokens) > 50 {
+		http.Error(w, "send up to 50 tokens", http.StatusBadRequest)
+		return
+	}
+	stats, err := h.db.GetStatsByDeleteTokens(r.Context(), body.Tokens)
+	if err != nil {
+		h.logger.Error("error querying file stats", "error", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(stats)
 }
 
 // HandleVerify serves POST /api/files/{id}/verify: checks a password without claiming the file, so the
@@ -207,7 +231,23 @@ func (h *ServeHandler) handleBurnServe(w http.ResponseWriter, r *http.Request, f
 		return
 	}
 
-	// 2. Confirmed Claim: Atomic race-condition-proof claim query
+	// 2. Open before claiming: the claim that takes the last download unlinks the file, and an
+	// earlier one that is already holding it open can still finish.
+	// shortcut: Windows can't unlink an open file, upgrade the cleaner to retry if a Windows host reports it.
+	rc, info, err := h.storage.Open(file.StoragePath)
+	if err != nil {
+		// a concurrent request took the last download and shredded the file
+		if burned, _ := h.db.IsBurnedFile(ctx, file.ID); burned {
+			h.renderBurnDestroyed(w, r)
+			return
+		}
+		h.logger.Error("failed to open burn file on disk", "id", file.ID, "path", file.StoragePath, "error", err)
+		http.NotFound(w, r)
+		return
+	}
+	defer rc.Close()
+
+	// 3. Confirmed Claim: Atomic race-condition-proof claim query
 	claimed, err := h.db.AtomicClaimBurnFile(ctx, file.ID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -219,22 +259,14 @@ func (h *ServeHandler) handleBurnServe(w http.ResponseWriter, r *http.Request, f
 		return
 	}
 
-	// 3. Open file from storage
-	rc, info, err := h.storage.Open(claimed.StoragePath)
-	if err != nil {
-		h.logger.Error("failed to open burn file on disk", "id", file.ID, "path", claimed.StoragePath, "error", err)
-		http.NotFound(w, r)
-		return
-	}
-
-	var closed bool
-	defer func() {
-		if !closed {
-			_ = rc.Close()
+	// The last download shreds the file, even if the stream breaks halfway.
+	if claimed.DeletedAt != nil {
+		defer func() {
+			_ = rc.Close() // close first: Windows ERROR_SHARING_VIOLATION
 			h.cleaner.EnqueueImmediate(claimed.ID, claimed.StoragePath, claimed.SizeBytes)
 			h.logger.Info("burn file dispatched to shredder", "id", claimed.ID)
-		}
-	}()
+		}()
+	}
 
 	// Apply defensive headers: burn files must download as attachments
 	w.Header().Set("Content-Type", claimed.MimeType)
@@ -247,12 +279,6 @@ func (h *ServeHandler) handleBurnServe(w http.ResponseWriter, r *http.Request, f
 
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, rc)
-
-	// Close open file handle immediately BEFORE scheduling physical unlink to prevent Windows ERROR_SHARING_VIOLATION
-	_ = rc.Close()
-	closed = true
-	h.cleaner.EnqueueImmediate(claimed.ID, claimed.StoragePath, claimed.SizeBytes)
-	h.logger.Info("burn file streamed and dispatched to shredder", "id", claimed.ID)
 }
 
 // handleStandardServe handles regular file streaming with HTTP Range support.
@@ -285,8 +311,8 @@ func (h *ServeHandler) handleStandardServe(w http.ResponseWriter, r *http.Reques
 	// Native HTTP Range, 206 Partial Content, and seek support
 	http.ServeContent(w, r, file.OriginalName, file.CreatedAt, rc)
 
-	// Increment download count only for full downloads (never on Range chunks)
-	if r.Header.Get("Range") == "" {
+	// Increment download count only for full downloads (never on Range chunks or HEAD)
+	if r.Header.Get("Range") == "" && r.Method != http.MethodHead {
 		_ = h.db.IncrementDownloadCount(r.Context(), file.ID)
 	}
 }

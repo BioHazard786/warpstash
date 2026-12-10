@@ -3,6 +3,7 @@ import { upload, type UploadOpts, type Uploaded } from "@/lib/api"
 import { newFiles } from "@/lib/files"
 import { SpeedMeter } from "@/lib/format"
 import { addHistory } from "@/lib/history"
+import { zipFiles } from "@/lib/zip"
 import { create } from "zustand"
 
 export type Status = "queued" | "uploading" | "done" | "error"
@@ -25,6 +26,8 @@ type UploadState = {
   items: Item[]
   /** Queue files; returns why some were refused, if any. */
   add: (files: File[], limits: Limits) => string | undefined
+  /** Replace the waiting files with one zip of them; returns why it couldn't, if it couldn't. */
+  bundle: (limits: Limits) => Promise<string | undefined>
   remove: (id: string) => void
   clear: () => void
   /** Upload every queued or failed item, one at a time. */
@@ -56,16 +59,16 @@ export const useUpload = create<UploadState>()((set, get) => {
     try {
       const result = await promise
       patch(id, { status: "done", loaded: item.file.size, result })
-      if (!result.is_burn_on_read)
-        addHistory({
-          id: result.id,
-          name: result.name,
-          size: result.size,
-          url: result.url,
-          deleteToken: result.delete_token,
-          expiresAt: result.expires_at,
-          createdAt: result.created_at,
-        })
+      addHistory({
+        id: result.id,
+        name: result.name,
+        size: result.size,
+        url: result.url,
+        deleteToken: result.delete_token,
+        expiresAt: result.expires_at,
+        createdAt: result.created_at,
+        maxDownloads: result.max_downloads,
+      })
     } catch (e) {
       // aborted means the item was removed; patch is a no-op then anyway
       if (!(e instanceof DOMException && e.name === "AbortError"))
@@ -102,6 +105,22 @@ export const useUpload = create<UploadState>()((set, get) => {
       if (fits.length < fresh.length)
         return `${fresh.length - fits.length} file(s) exceed the ${maxHuman} limit.`
       if (accepted.length < fits.length) return `You can upload up to ${maxFiles} files at once.`
+    },
+
+    async bundle(limits) {
+      const waiting = () => get().items.filter((i) => i.status === "queued" || i.status === "error")
+      const picked = waiting()
+      const zip = await zipFiles(
+        picked.map(({ file }) => ({ path: file.name, file })),
+        "files.zip",
+      )
+      // check before removing anything, so a refused zip leaves the queue as it was
+      if (zip.size > limits.maxBytes) return `The zip would be over the ${limits.maxHuman} limit.`
+      const still = new Set(waiting().map((i) => i.id))
+      if (!picked.every((i) => still.has(i.id)))
+        return "The queue changed while zipping. Try again."
+      picked.forEach((i) => get().remove(i.id))
+      return get().add([zip], limits)
     },
 
     remove(id) {

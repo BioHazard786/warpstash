@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react"
 
-/** Non-burn uploads from this browser. Stored as a bare JSON array under the same key the Astro UI used. */
+/** Uploads from this browser. Stored as a bare JSON array under the same key the Astro UI used. */
 export type HistoryRecord = {
   id: string
   name: string
@@ -9,6 +9,8 @@ export type HistoryRecord = {
   deleteToken: string
   expiresAt: string
   createdAt: string
+  /** set when the file has a download limit */
+  maxDownloads?: number
 }
 
 const KEY = "warpstash_history"

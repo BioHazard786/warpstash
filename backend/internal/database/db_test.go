@@ -130,3 +130,67 @@ func TestDBAtomicBurnOnRead(t *testing.T) {
 		t.Errorf("expected GetFile to return ErrNoRows, got %v", err)
 	}
 }
+
+func TestDBDownloadLimit(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	insert := func(id string, max int64) {
+		t.Helper()
+		if err := db.InsertFile(ctx, &FileRecord{
+			ID: id, DeleteToken: "token_" + id, IsBurnOnRead: true, MaxDownloads: max,
+			CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	insert("three", 3)
+	for i := int64(1); i <= 3; i++ {
+		f, err := db.AtomicClaimBurnFile(ctx, "three")
+		if err != nil {
+			t.Fatalf("claim %d: %v", i, err)
+		}
+		if f.DownloadCount != i || (f.DeletedAt != nil) != (i == 3) {
+			t.Errorf("claim %d: count %d, deleted %v", i, f.DownloadCount, f.DeletedAt)
+		}
+	}
+	if _, err := db.AtomicClaimBurnFile(ctx, "three"); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("4th claim: %v", err)
+	}
+
+	stats, err := db.GetStatsByDeleteTokens(ctx, []string{"token_three", "unknown"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (FileStats{Downloads: 3, MaxDownloads: 3, Gone: true}); len(stats) != 1 || stats["three"] != want {
+		t.Errorf("stats: %+v", stats)
+	}
+
+	if burned, _ := db.IsBurnedFile(ctx, "three"); !burned {
+		t.Error("used-up file should count as burned")
+	}
+	// Deleted by its uploader with downloads left: gone, but not burned.
+	insert("partial", 3)
+	if _, err := db.AtomicClaimBurnFile(ctx, "partial"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SoftDeleteByToken(ctx, "token_partial"); err != nil {
+		t.Fatal(err)
+	}
+	if burned, _ := db.IsBurnedFile(ctx, "partial"); burned {
+		t.Error("partly used, deleted file should not count as burned")
+	}
+
+	// A burn row from before the column existed is backfilled on the next start.
+	insert("legacy", 0)
+	if _, err := db.ExecContext(ctx, `UPDATE files SET max_downloads = 0 WHERE id = 'legacy'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := db.AtomicClaimBurnFile(ctx, "legacy"); err != nil || f.DeletedAt == nil {
+		t.Errorf("legacy claim: %v", err)
+	}
+}

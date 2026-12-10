@@ -103,7 +103,7 @@ func NewRouter(rc *RouterConfig) http.Handler {
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   []string{"*"},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Auth-Token", "X-Filename", "X-Expiry", "X-Burn", "X-Delete-Token"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Auth-Token", "X-Filename", "X-Expiry", "X-Burn", "X-Downloads", "X-Delete-Token"},
 		ExposedHeaders:   []string{"Link", "Content-Disposition"},
 		AllowCredentials: true,
 		MaxAge:           300,
@@ -138,6 +138,7 @@ func NewRouter(rc *RouterConfig) http.Handler {
 	r.Post("/f/{file}", serveHandler.HandleServe) // password-protected files are unlocked by a form POST
 	r.Get("/api/files/{id}", serveHandler.HandleMeta)
 	r.Post("/api/files/{id}/verify", serveHandler.HandleVerify)
+	r.Post("/api/files/stats", serveHandler.HandleStats)
 
 	// 8. Early File Deletion
 	r.Delete("/api/files/{id}", deleteHandler.HandleAPIDelete)

@@ -22,6 +22,7 @@
     "@tanstack/react-router": "^1.170.46",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
+    "fflate": "^0.8.4",
     "geist": "^1.9.2",
     "qr-code-styling": "^1.9.2",
     "react": "^19.3.1",

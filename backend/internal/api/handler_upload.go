@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,7 +34,11 @@ type UploadResponse struct {
 	IsBurnOnRead bool      `json:"is_burn_on_read"`
 	TimeToLive   string    `json:"time_to_live"`
 	Protected    bool      `json:"password_protected"`
+	MaxDownloads int64     `json:"max_downloads,omitempty"`
 }
+
+// maxDownloadsLimit is the largest download limit an upload may ask for.
+const maxDownloadsLimit = 1000
 
 // UploadHandler handles multipart and raw binary file uploads.
 type UploadHandler struct {
@@ -111,6 +116,7 @@ func (h *UploadHandler) handleMultipartUpload(w http.ResponseWriter, r *http.Req
 		expiryStr string
 		burnStr   string
 		password  string
+		downloads string
 		fileFound bool
 	)
 
@@ -145,6 +151,8 @@ func (h *UploadHandler) handleMultipartUpload(w http.ResponseWriter, r *http.Req
 			burnStr = val
 		case "password":
 			password = string(buf[:n]) // untrimmed: spaces are part of a password
+		case "downloads":
+			downloads = val
 		}
 		_ = part.Close()
 	}
@@ -179,8 +187,11 @@ func (h *UploadHandler) handleMultipartUpload(w http.ResponseWriter, r *http.Req
 	if password == "" {
 		password = r.Header.Get("X-Password")
 	}
+	if downloads == "" {
+		downloads = downloadsParam(r)
+	}
 
-	h.processFileStream(w, r, filePart, filename, expiryStr, burnStr, password, mr)
+	h.processFileStream(w, r, filePart, filename, expiryStr, burnStr, password, downloads, mr)
 }
 
 // handleRawStreamUpload handles stdin piping (e.g., curl -T - or curl --data-binary).
@@ -206,11 +217,18 @@ func (h *UploadHandler) handleRawStreamUpload(w http.ResponseWriter, r *http.Req
 		burnStr = r.URL.Query().Get("burn")
 	}
 
-	h.processFileStream(w, r, r.Body, filename, expiryStr, burnStr, r.Header.Get("X-Password"), nil)
+	h.processFileStream(w, r, r.Body, filename, expiryStr, burnStr, r.Header.Get("X-Password"), downloadsParam(r), nil)
+}
+
+func downloadsParam(r *http.Request) string {
+	if v := r.Header.Get("X-Downloads"); v != "" {
+		return v
+	}
+	return r.URL.Query().Get("downloads")
 }
 
 // processFileStream streams content directly to storage, updates DB, and responds.
-func (h *UploadHandler) processFileStream(w http.ResponseWriter, r *http.Request, reader io.Reader, filename, expiryStr, burnStr, password string, mr *multipart.Reader) {
+func (h *UploadHandler) processFileStream(w http.ResponseWriter, r *http.Request, reader io.Reader, filename, expiryStr, burnStr, password, downloads string, mr *multipart.Reader) {
 	ctx := r.Context()
 
 	// Clean and sanitize filename
@@ -283,6 +301,10 @@ func (h *UploadHandler) processFileStream(w http.ResponseWriter, r *http.Request
 				if password == "" {
 					password = string(buf[:n])
 				}
+			case "downloads":
+				if downloads == "" {
+					downloads = val
+				}
 			}
 			_ = part.Close()
 		}
@@ -296,6 +318,18 @@ func (h *UploadHandler) processFileStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if strings.EqualFold(burnStr, "true") || strings.EqualFold(burnStr, "1") {
+		isBurn = true
+	}
+
+	// A download limit is burn-after-reading with more than one read.
+	var maxDownloads int64
+	if downloads != "" {
+		maxDownloads, err = strconv.ParseInt(strings.TrimSpace(downloads), 10, 64)
+		if err != nil || maxDownloads < 1 || maxDownloads > maxDownloadsLimit {
+			_ = h.storage.Delete(storagePath)
+			h.respondError(w, r, http.StatusBadRequest, fmt.Sprintf("downloads must be a number from 1 to %d", maxDownloadsLimit))
+			return
+		}
 		isBurn = true
 	}
 
@@ -338,6 +372,7 @@ func (h *UploadHandler) processFileStream(w http.ResponseWriter, r *http.Request
 		CreatedAt:    now,
 		ExpiresAt:    expiresAt,
 		PasswordHash: passwordHash,
+		MaxDownloads: maxDownloads,
 	}
 
 	if err := h.db.InsertFile(ctx, record); err != nil {
@@ -363,6 +398,9 @@ func (h *UploadHandler) processFileStream(w http.ResponseWriter, r *http.Request
 	ttlString := expiryStr
 	if isBurn {
 		ttlString = "burn"
+		if record.MaxDownloads > 1 {
+			ttlString = fmt.Sprintf("%d downloads", record.MaxDownloads)
+		}
 	}
 
 	// Content negotiation: return plain-text direct URL for curl/wget, JSON for API/Web
@@ -386,6 +424,7 @@ func (h *UploadHandler) processFileStream(w http.ResponseWriter, r *http.Request
 		IsBurnOnRead: isBurn,
 		TimeToLive:   ttlString,
 		Protected:    passwordHash != "",
+		MaxDownloads: record.MaxDownloads,
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

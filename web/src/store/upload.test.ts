@@ -36,3 +36,13 @@ it("refuses duplicates, oversize files and anything past the file limit", () => 
   expect(s.add([f("b.txt"), f("c.txt")], { ...limits, maxFiles: 2 })).toMatch(/up to 2/)
   expect(useUpload.getState().items).toHaveLength(2)
 })
+
+it("bundles waiting files into one zip, and keeps them when the zip is too big", async () => {
+  const s = useUpload.getState()
+  s.clear()
+  s.add([f("a.txt"), f("b.txt")], limits)
+  expect(await s.bundle({ ...limits, maxBytes: 10 })).toMatch(/over/)
+  expect(useUpload.getState().items).toHaveLength(2)
+  expect(await s.bundle(limits)).toBeUndefined()
+  expect(useUpload.getState().items.map((i) => i.file.name)).toEqual(["files.zip"])
+})

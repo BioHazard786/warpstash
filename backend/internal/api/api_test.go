@@ -798,3 +798,43 @@ func TestBurnTombstonePreservedAfterGCSweep(t *testing.T) {
 		t.Fatalf("expected 410 Gone after GC sweep, got %d (tombstone was prematurely wiped)", afterSweepRec.Code)
 	}
 }
+
+func TestDownloadLimitAndStats(t *testing.T) {
+	router, _, _, _ := setupTestServer(t, "")
+	do := func(method, url, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, url, strings.NewReader(body))
+		req.Header.Set("Accept", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for _, bad := range []string{"0", "abc", "1001"} {
+		if rec := do(http.MethodPost, "/upload?filename=a.txt&downloads="+bad, "x"); rec.Code != http.StatusBadRequest {
+			t.Errorf("downloads=%s: got %d", bad, rec.Code)
+		}
+	}
+
+	rec := do(http.MethodPost, "/upload?filename=a.txt&downloads=2", "payload")
+	var resp UploadResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || !resp.IsBurnOnRead || resp.MaxDownloads != 2 {
+		t.Fatalf("upload: %s", rec.Body.String())
+	}
+
+	for i, left := range []string{`"downloads_left":2`, `"downloads_left":1`} {
+		if meta := do(http.MethodGet, "/api/files/"+resp.ID, "").Body.String(); !strings.Contains(meta, left) {
+			t.Errorf("meta before download %d: %s", i+1, meta)
+		}
+		if got := do(http.MethodGet, "/f/"+resp.ID+".txt?raw=1", ""); got.Code != http.StatusOK || got.Body.String() != "payload" {
+			t.Fatalf("download %d: %d %s", i+1, got.Code, got.Body.String())
+		}
+	}
+	if got := do(http.MethodGet, "/f/"+resp.ID+".txt?raw=1", ""); got.Code != http.StatusGone {
+		t.Errorf("3rd download: got %d", got.Code)
+	}
+
+	stats := do(http.MethodPost, "/api/files/stats", fmt.Sprintf(`{"tokens":[%q]}`, resp.DeleteToken))
+	if !strings.Contains(stats.Body.String(), `"downloads":2,"max_downloads":2,"gone":true`) {
+		t.Errorf("stats: %d %s", stats.Code, stats.Body.String())
+	}
+}

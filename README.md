@@ -17,13 +17,14 @@ The public instance caps files at **50 MB** with **5 GB** of disk, lmao. Please 
 
 ## Use it
 
-**In a browser:** drop a file, pick how long it lives, optionally add a password, send the link.
+**In a browser:** drop a file (or a folder, which arrives as a zip), or paste text, pick how long it lives, optionally add a password or a download limit, send the link. Several files get a link each, unless you zip them into one.
 
 **In a terminal:**
 
 ```bash
 curl -F "file=@screenshot.png" https://stash.warplabs.info/                          # lives 24h, prints the link
 curl -F "file=@secrets.env" -F "burn=true" https://stash.warplabs.info/             # gone after one download
+curl -F "file=@invite.pdf" -F "downloads=3" https://stash.warplabs.info/            # gone after three (or use the X-Downloads header)
 curl -F "file=@dump.sql" -F "time=1d12h" https://stash.warplabs.info/               # any mix of m, h, d, w
 curl -F "file=@payroll.xlsx" -F "password=correct-horse" https://stash.warplabs.info/
 dmesg | curl -T - "https://stash.warplabs.info/upload?filename=dmesg.log&time=12h"  # pipe output to a link
@@ -68,7 +69,7 @@ Passwords typed on the command line land in your shell history. Start the line w
 ## Why use it
 
 - **It cleans up after itself.** Pick a preset or type any lifetime (`90m`, `5d`, `2w`, up to 30 days by default). Time's up, file's gone.
-- **Burn after reading.** One download and it vanishes.
+- **Burn after reading.** One download and it vanishes. Or allow a few and it vanishes after the last.
 - **Link previews can't burn it.** Discord and Slack love to open links. We slap their hands away; only a real download counts.
 - **Optional password.** The name and size stay hidden until it's unlocked, and wrong guesses never burn the file.
 - **Tiny.** One binary with SQLite inside.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,11 +35,16 @@ type FileRecord struct {
 	UploaderIP    string     `json:"uploader_ip"`
 	IsBurnOnRead  bool       `json:"is_burn_on_read"`
 	DownloadCount int64      `json:"download_count"`
-	PasswordHash  string     `json:"-"` // bcrypt; empty when the file isn't password protected
+	PasswordHash  string     `json:"-"`             // bcrypt; empty when the file isn't password protected
+	MaxDownloads  int64      `json:"max_downloads"` // download limit of a burn file; 0 = unlimited
 	CreatedAt     time.Time  `json:"created_at"`
 	ExpiresAt     time.Time  `json:"expires_at"`
 	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
 }
+
+const fileColumns = `id, original_name, extension, size_bytes, mime_type, sha256_hash,
+	storage_path, delete_token, uploader_ip, is_burn_on_read, download_count,
+	created_at, expires_at, deleted_at, password_hash, max_downloads`
 
 // Open initializes the SQLite database at dbPath, enabling WAL mode and running migrations.
 func Open(dbPath string) (*DB, error) {
@@ -105,26 +111,39 @@ func (db *DB) migrate(ctx context.Context) error {
 		return err
 	}
 
-	// Databases created before password protection lack the column.
+	// Columns added after the first release.
+	if err := db.addColumn(ctx, "password_hash", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := db.addColumn(ctx, "max_downloads", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	// Burn files from before download limits allow one download. Runs every start, so an interrupted upgrade heals.
+	_, err := db.ExecContext(ctx, `UPDATE files SET max_downloads = 1 WHERE is_burn_on_read = 1 AND max_downloads = 0`)
+	return err
+}
+
+// addColumn adds a column to files unless it already exists.
+func (db *DB) addColumn(ctx context.Context, name, def string) error {
 	var has int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('files') WHERE name = 'password_hash'`).Scan(&has); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('files') WHERE name = ?`, name).Scan(&has); err != nil || has > 0 {
 		return err
 	}
-	if has == 0 {
-		_, err := db.ExecContext(ctx, `ALTER TABLE files ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''`)
-		return err
-	}
-	return nil
+	_, err := db.ExecContext(ctx, `ALTER TABLE files ADD COLUMN `+name+` `+def)
+	return err
 }
 
 // InsertFile stores file metadata in the database.
 func (db *DB) InsertFile(ctx context.Context, f *FileRecord) error {
+	if f.IsBurnOnRead && f.MaxDownloads == 0 {
+		f.MaxDownloads = 1
+	}
 	query := `
 	INSERT INTO files (
 		id, original_name, extension, size_bytes, mime_type, sha256_hash,
 		storage_path, delete_token, uploader_ip, is_burn_on_read, download_count,
-		created_at, expires_at, password_hash
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		created_at, expires_at, password_hash, max_downloads
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 	_, err := db.ExecContext(ctx, query,
 		f.ID,
@@ -141,6 +160,7 @@ func (db *DB) InsertFile(ctx context.Context, f *FileRecord) error {
 		f.CreatedAt.UTC(),
 		f.ExpiresAt.UTC(),
 		f.PasswordHash,
+		f.MaxDownloads,
 	)
 	if err == nil {
 		db.invalidateUsageCache()
@@ -151,9 +171,7 @@ func (db *DB) InsertFile(ctx context.Context, f *FileRecord) error {
 // GetFile retrieves an active file by its ID.
 func (db *DB) GetFile(ctx context.Context, id string) (*FileRecord, error) {
 	query := `
-	SELECT id, original_name, extension, size_bytes, mime_type, sha256_hash,
-	       storage_path, delete_token, uploader_ip, is_burn_on_read, download_count,
-	       created_at, expires_at, deleted_at, password_hash
+	SELECT ` + fileColumns + `
 	FROM files
 	WHERE id = ? AND deleted_at IS NULL
 	`
@@ -164,9 +182,7 @@ func (db *DB) GetFile(ctx context.Context, id string) (*FileRecord, error) {
 // GetFileByDeleteToken finds a file by its unique deletion secret token.
 func (db *DB) GetFileByDeleteToken(ctx context.Context, token string) (*FileRecord, error) {
 	query := `
-	SELECT id, original_name, extension, size_bytes, mime_type, sha256_hash,
-	       storage_path, delete_token, uploader_ip, is_burn_on_read, download_count,
-	       created_at, expires_at, deleted_at, password_hash
+	SELECT ` + fileColumns + `
 	FROM files
 	WHERE delete_token = ? AND deleted_at IS NULL
 	`
@@ -174,22 +190,19 @@ func (db *DB) GetFileByDeleteToken(ctx context.Context, token string) (*FileReco
 	return scanFileRecord(row)
 }
 
-// AtomicClaimBurnFile performs a race-condition-proof claim on a one-time burn-after-reading file.
-// If the file is burn-on-read and has never been downloaded, it atomically marks it as downloaded
-// and sets deleted_at to current timestamp, returning the file record.
-// If it was already downloaded or does not exist, returns sql.ErrNoRows.
+// AtomicClaimBurnFile takes one of a burn file's downloads in a single race-free statement. The claim that uses
+// the last one also sets deleted_at, so a non-nil DeletedAt tells the caller to shred the file.
+// If none are left or the file does not exist, returns sql.ErrNoRows.
 func (db *DB) AtomicClaimBurnFile(ctx context.Context, id string) (*FileRecord, error) {
 	query := `
 	UPDATE files
 	SET download_count = download_count + 1,
-	    deleted_at = CURRENT_TIMESTAMP
+	    deleted_at = CASE WHEN download_count + 1 >= max_downloads THEN CURRENT_TIMESTAMP END
 	WHERE id = ?
 	  AND is_burn_on_read = 1
-	  AND download_count = 0
+	  AND download_count < max_downloads
 	  AND deleted_at IS NULL
-	RETURNING id, original_name, extension, size_bytes, mime_type, sha256_hash,
-	          storage_path, delete_token, uploader_ip, is_burn_on_read, download_count,
-	          created_at, expires_at, deleted_at, password_hash
+	RETURNING ` + fileColumns + `
 	`
 	row := db.QueryRowContext(ctx, query, id)
 	return scanFileRecord(row)
@@ -197,7 +210,7 @@ func (db *DB) AtomicClaimBurnFile(ctx context.Context, id string) (*FileRecord, 
 
 // IsBurnedFile checks if a file with the given ID existed as a burn-on-read file and has been downloaded or deleted.
 func (db *DB) IsBurnedFile(ctx context.Context, id string) (bool, error) {
-	query := `SELECT 1 FROM files WHERE id = ? AND is_burn_on_read = 1 AND (deleted_at IS NOT NULL OR download_count > 0)`
+	query := `SELECT 1 FROM files WHERE id = ? AND is_burn_on_read = 1 AND download_count >= max_downloads`
 	var exists int
 	err := db.QueryRowContext(ctx, query, id).Scan(&exists)
 	if err != nil {
@@ -216,15 +229,48 @@ func (db *DB) IncrementDownloadCount(ctx context.Context, id string) error {
 	return err
 }
 
+// FileStats is what an uploader may learn about their file.
+type FileStats struct {
+	Downloads    int64 `json:"downloads"`
+	MaxDownloads int64 `json:"max_downloads"`
+	Gone         bool  `json:"gone"`
+}
+
+// GetStatsByDeleteTokens returns stats keyed by file ID for every token that still has a record.
+func (db *DB) GetStatsByDeleteTokens(ctx context.Context, tokens []string) (map[string]FileStats, error) {
+	stats := map[string]FileStats{}
+	if len(tokens) == 0 {
+		return stats, nil
+	}
+	args := make([]any, len(tokens))
+	for i, t := range tokens {
+		args[i] = t
+	}
+	query := `SELECT id, download_count, max_downloads, deleted_at IS NOT NULL FROM files
+	          WHERE delete_token IN (?` + strings.Repeat(",?", len(tokens)-1) + `)`
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var st FileStats
+		if err := rows.Scan(&id, &st.Downloads, &st.MaxDownloads, &st.Gone); err != nil {
+			return nil, err
+		}
+		stats[id] = st
+	}
+	return stats, rows.Err()
+}
+
 // SoftDeleteByToken marks a file as deleted using its delete token and returns its storage path.
 func (db *DB) SoftDeleteByToken(ctx context.Context, token string) (*FileRecord, error) {
 	query := `
 	UPDATE files
 	SET deleted_at = CURRENT_TIMESTAMP
 	WHERE delete_token = ? AND deleted_at IS NULL
-	RETURNING id, original_name, extension, size_bytes, mime_type, sha256_hash,
-	          storage_path, delete_token, uploader_ip, is_burn_on_read, download_count,
-	          created_at, expires_at, deleted_at, password_hash
+	RETURNING ` + fileColumns + `
 	`
 	row := db.QueryRowContext(ctx, query, token)
 	return scanFileRecord(row)
@@ -253,9 +299,7 @@ func (db *DB) GetExpiredFiles(ctx context.Context, limit int) ([]*FileRecord, er
 		limit = 100
 	}
 	query := `
-	SELECT id, original_name, extension, size_bytes, mime_type, sha256_hash,
-	       storage_path, delete_token, uploader_ip, is_burn_on_read, download_count,
-	       created_at, expires_at, deleted_at, password_hash
+	SELECT ` + fileColumns + `
 	FROM files
 	WHERE expires_at <= CURRENT_TIMESTAMP
 	   OR (deleted_at IS NOT NULL AND storage_path != '')
@@ -358,6 +402,7 @@ func scanFileRecord(s scannable) (*FileRecord, error) {
 		&expiresAt,
 		&deletedAt,
 		&f.PasswordHash,
+		&f.MaxDownloads,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

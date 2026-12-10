@@ -9,6 +9,7 @@ import {
 import { Kbd } from "@/components/ui/kbd"
 import { toast } from "@/components/ui/toast"
 import { cn } from "@/lib/utils"
+import { readTree, zipFiles } from "@/lib/zip"
 import { IconArrowUp } from "@tabler/icons-react"
 import { useRef, useState } from "react"
 
@@ -16,13 +17,32 @@ import { useRef, useState } from "react"
 export function Dropzone({
   onFiles,
   hints,
+  maxBytes,
 }: {
   onFiles: (files: File[]) => void
   /** chips under the text, e.g. "up to 10 files" */
   hints: string[]
+  /** per-upload size limit, used to refuse absurdly large folders before reading them */
+  maxBytes: number
 }) {
   const [over, setOver] = useState(false)
   const depth = useRef(0)
+
+  const zipFolder = async (dir: FileSystemEntry) => {
+    const fail = (description: string) =>
+      toast.add({ type: "error", title: `Couldn't zip ${dir.name}`, description })
+    try {
+      const entries = await readTree(dir)
+      if (!entries.length) return fail("The folder is empty.")
+      // zipping happens in memory; past 10x the limit no real folder compresses enough to fit
+      const raw = entries.reduce((sum, e) => sum + e.file.size, 0)
+      if (raw > maxBytes * 10) return fail("The folder is far over the size limit.")
+      onFiles([await zipFiles(entries, `${dir.name}.zip`)])
+    } catch (e) {
+      fail((e as Error).message)
+    }
+  }
+
   return (
     <label
       data-over={over || undefined}
@@ -44,17 +64,19 @@ export function Dropzone({
         e.preventDefault()
         depth.current = 0
         setOver(false)
-        const items = [...e.dataTransfer.items]
-        if (items.some((i) => i.webkitGetAsEntry?.()?.isDirectory)) {
-          toast.add({
-            type: "error",
-            title: "Folders aren't supported",
-            description: "Zip the folder first, then drop the zip.",
-          })
-          return
+        // entries must be read now: the browser empties the DataTransfer when this handler returns
+        const files: File[] = []
+        const folders: FileSystemEntry[] = []
+        for (const item of e.dataTransfer.items) {
+          const entry = item.webkitGetAsEntry?.()
+          if (entry?.isDirectory) folders.push(entry)
+          else {
+            const file = item.getAsFile()
+            if (file) files.push(file)
+          }
         }
-        const files = [...e.dataTransfer.files]
         if (files.length) onFiles(files)
+        folders.forEach((dir) => void zipFolder(dir))
       }}
     >
       <Empty>
@@ -66,7 +88,7 @@ export function Dropzone({
             <IconArrowUp className="size-5" />
           </EmptyMedia>
           <EmptyTitle className="text-base">
-            {over ? "Release to upload" : "Drop files to upload"}
+            {over ? "Release to upload" : "Drop files or folders to upload"}
           </EmptyTitle>
           <EmptyDescription>
             or click to browse. Files are stored until they expire, then deleted. No account, no

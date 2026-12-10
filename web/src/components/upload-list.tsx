@@ -44,7 +44,11 @@ function describe(it: Item, tile: boolean): string {
       const r = it.result
       const left =
         (r?.password_protected ? "Locked · " : "") +
-        (r?.is_burn_on_read ? "Burn on read" : expiresIn(r?.expires_at ?? "") || "Uploaded")
+        ((r?.max_downloads ?? 0) > 1
+          ? `${r?.max_downloads} downloads`
+          : r?.is_burn_on_read
+            ? "Burn on read"
+            : expiresIn(r?.expires_at ?? "") || "Uploaded")
       return tile ? left : `${left} · ${size}`
     }
   }
@@ -107,7 +111,7 @@ function Row({ it, tile, onRemove, onRetry }: { it: Item; tile: boolean } & Hand
           <>
             <CopyAction
               value={r.url}
-              label={r.is_burn_on_read ? "Copy one-time link" : "Copy link"}
+              label={r.max_downloads === 1 ? "Copy one-time link" : "Copy link"}
             />
             <QrAction value={r.url} label={`QR code for ${name}`} />
             {!r.is_burn_on_read && !tile && (

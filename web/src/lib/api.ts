@@ -21,6 +21,8 @@ export type Uploaded = {
   expires_at: string
   is_burn_on_read: boolean
   password_protected: boolean
+  /** set when the file has a download limit (burn = 1) */
+  max_downloads?: number
 }
 
 /** Public details of a file, from GET /api/files/{id}. Reading them never burns the file. */
@@ -29,6 +31,8 @@ export type FileMeta = {
   burn: boolean
   password: boolean
   expires_at: string
+  /** burn files only */
+  downloads_left?: number
   /** Withheld while the file is password protected: they come back from verifyPassword. */
   name?: string
   size?: number
@@ -74,12 +78,25 @@ async function errorText(res: Response): Promise<string> {
   }
 }
 
-export type UploadOpts = { expiry: string; token: string; password: string }
+export type FileStats = { downloads: number; max_downloads: number; gone: boolean }
+
+/** Download counts keyed by file ID, for the files whose delete tokens we hold. */
+export async function fetchStats(tokens: string[]): Promise<Record<string, FileStats>> {
+  const res = await fetch("/api/files/stats", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ tokens }),
+  })
+  if (!res.ok) throw new Error(await errorText(res))
+  return res.json()
+}
+
+export type UploadOpts = { expiry: string; token: string; password: string; downloads?: string }
 
 /** POST one file. XHR rather than fetch because fetch has no upload progress. */
 export function upload(
   file: File,
-  { expiry, token, password }: UploadOpts,
+  { expiry, token, password, downloads }: UploadOpts,
   onProgress: (loaded: number) => void,
 ): { promise: Promise<Uploaded>; abort: () => void } {
   const xhr = new XMLHttpRequest()
@@ -106,6 +123,7 @@ export function upload(
   const form = new FormData()
   form.append("time", expiry) // fields before the file: the server reads the multipart stream in order
   if (password) form.append("password", password)
+  if (downloads) form.append("downloads", downloads)
   form.append("file", file)
   xhr.open("POST", "/api/upload")
   xhr.setRequestHeader("Accept", "application/json")
