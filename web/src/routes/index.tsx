@@ -5,13 +5,28 @@ import { PasswordInput } from "@/components/password-input"
 import { Section } from "@/components/section"
 import { UploadList } from "@/components/upload-list"
 import { Button } from "@/components/ui/button"
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
+import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { fetchInfo } from "@/lib/api"
 import { expiryError, formatDuration } from "@/lib/expiry"
 import { useUpload } from "@/store/upload"
-import { IconCloudUpload, IconFileZip, IconFlame, IconLock } from "@tabler/icons-react"
+import {
+  IconCloudUpload,
+  IconDownload,
+  IconFileZip,
+  IconFlame,
+  IconLock,
+} from "@tabler/icons-react"
 import { createFileRoute } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 
@@ -45,11 +60,14 @@ function UploadPage() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? "")
 
   const [downloads, setDownloads] = useState("")
+  const [passOn, setPassOn] = useState(false)
+  const [limitOn, setLimitOn] = useState(false)
   const [zipping, setZipping] = useState(false)
+  const burn = preset === "burn"
   // the Burn preset already means one download
-  const limit = preset === "burn" ? "" : downloads.trim()
+  const limit = limitOn && !burn ? downloads.trim() : ""
   const downloadsErr = limit !== "" && !(/^[1-9]\d*$/.test(limit) && Number(limit) <= 1000)
-  const opts = { expiry, token, password, downloads: limit }
+  const opts = { expiry, token, password: passOn ? password : "", downloads: limit }
 
   const maxFiles = info.max_files || Infinity
   const limits = {
@@ -149,50 +167,24 @@ function UploadPage() {
           ]}
         />
 
-        <div className="flex flex-col gap-2 sm:flex-row">
-          {isCustom && (
-            <div className="flex flex-1 flex-col gap-1">
-              <Input
-                autoFocus
-                placeholder="Expires after… e.g. 90m, 5d, 2w"
-                aria-label="Custom expiry"
-                aria-invalid={customExpiry !== "" && !!expiryErr}
-                value={customExpiry}
-                onChange={(e) => setCustomExpiry(e.target.value)}
-              />
-              <p className="text-xs text-muted-foreground">
-                {(customExpiry && expiryErr) ||
-                  (info.max_expiry_seconds
-                    ? `Minutes, hours, days or weeks, up to ${formatDuration(info.max_expiry_seconds)}.`
-                    : "Minutes, hours, days or weeks.")}
-              </p>
-            </div>
-          )}
-          <div className="flex-1">
-            <PasswordInput
-              icon={<IconLock />}
-              placeholder="Password (optional)"
-              aria-label="Download password"
-              autoComplete="new-password"
-              maxLength={72}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
+        {isCustom && (
+          <div className="flex flex-col gap-1">
+            <Input
+              autoFocus
+              placeholder="Expires after… e.g. 90m, 5d, 2w"
+              aria-label="Custom expiry"
+              aria-invalid={customExpiry !== "" && !!expiryErr}
+              value={customExpiry}
+              onChange={(e) => setCustomExpiry(e.target.value)}
             />
+            <p className="text-xs text-muted-foreground">
+              {(customExpiry && expiryErr) ||
+                (info.max_expiry_seconds
+                  ? `Minutes, hours, days or weeks, up to ${formatDuration(info.max_expiry_seconds)}.`
+                  : "Minutes, hours, days or weeks.")}
+            </p>
           </div>
-          {preset !== "burn" && (
-            <div className="flex flex-col gap-1 sm:w-44">
-              <Input
-                inputMode="numeric"
-                placeholder="Max downloads"
-                aria-label="Maximum downloads"
-                aria-invalid={downloadsErr}
-                value={downloads}
-                onChange={(e) => setDownloads(e.target.value)}
-              />
-              {downloadsErr && <p className="text-xs text-muted-foreground">From 1 to 1000.</p>}
-            </div>
-          )}
-        </div>
+        )}
 
         {info.auth_required && (
           <PasswordInput
@@ -205,41 +197,104 @@ function UploadPage() {
             }}
           />
         )}
-
-        {items.length > 0 && (
-          <>
-            <UploadList items={items} onRemove={remove} onRetry={(id) => void retry(id, opts)} />
-            <div className="flex items-center justify-between gap-2">
-              <Button variant="outline" size="sm" onClick={clear}>
-                {allDone ? "Clear completed" : "Remove all"}
-              </Button>
-              {!allDone && (
-                <div className="flex gap-2">
-                  {pending > 1 && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={busy || zipping}
-                      onClick={() => void onBundle()}
-                    >
-                      <IconFileZip data-icon="inline-start" />
-                      {zipping ? "Zipping…" : "Zip into one link"}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    disabled={busy || zipping || pending === 0 || !!expiryErr || downloadsErr}
-                    onClick={() => void uploadAll(opts)}
-                  >
-                    <IconCloudUpload data-icon="inline-start" />
-                    {busy ? "Uploading…" : pending > 1 ? `Upload ${pending} files` : "Upload"}
-                  </Button>
-                </div>
-              )}
-            </div>
-          </>
-        )}
       </Section>
+
+      <Section title="Protection" aside="optional">
+        <FieldGroup>
+          <Field>
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldLabel htmlFor="pass">Password</FieldLabel>
+                <FieldDescription>
+                  Asked for before every download. Send it over a different channel than the link.
+                </FieldDescription>
+              </FieldContent>
+              <Switch id="pass" checked={passOn} onCheckedChange={setPassOn} />
+            </Field>
+            {passOn && (
+              <PasswordInput
+                autoFocus
+                icon={<IconLock />}
+                placeholder="The recipient must enter it too"
+                aria-label="Download password"
+                autoComplete="new-password"
+                maxLength={72}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            )}
+          </Field>
+          <Field data-disabled={burn || undefined}>
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldLabel htmlFor="limit">Download limit</FieldLabel>
+                <FieldDescription>
+                  {burn
+                    ? "Burn already deletes it after the first download."
+                    : "Deleted after this many downloads, or when it expires, whichever comes first."}
+                </FieldDescription>
+              </FieldContent>
+              <Switch
+                id="limit"
+                disabled={burn}
+                checked={limitOn && !burn}
+                onCheckedChange={setLimitOn}
+              />
+            </Field>
+            {limitOn && !burn && (
+              <InputGroup>
+                <InputGroupAddon>
+                  <IconDownload />
+                </InputGroupAddon>
+                <InputGroupInput
+                  autoFocus
+                  inputMode="numeric"
+                  placeholder="From 1 to 1000"
+                  aria-label="Maximum downloads"
+                  aria-invalid={downloadsErr}
+                  className="font-mono"
+                  value={downloads}
+                  onChange={(e) => setDownloads(e.target.value)}
+                />
+              </InputGroup>
+            )}
+          </Field>
+        </FieldGroup>
+      </Section>
+
+      {items.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <UploadList items={items} onRemove={remove} onRetry={(id) => void retry(id, opts)} />
+          <div className="flex items-center justify-between gap-2">
+            <Button variant="outline" size="sm" onClick={clear}>
+              {allDone ? "Clear completed" : "Remove all"}
+            </Button>
+            {!allDone && (
+              <div className="flex gap-2">
+                {pending > 1 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy || zipping}
+                    onClick={() => void onBundle()}
+                  >
+                    <IconFileZip data-icon="inline-start" />
+                    {zipping ? "Zipping…" : "Zip into one link"}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  disabled={busy || zipping || pending === 0 || !!expiryErr || downloadsErr}
+                  onClick={() => void uploadAll(opts)}
+                >
+                  <IconCloudUpload data-icon="inline-start" />
+                  {busy ? "Uploading…" : pending > 1 ? `Upload ${pending} files` : "Upload"}
+                </Button>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       <Terminal />
     </>
